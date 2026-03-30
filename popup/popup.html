@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>BrainPOP Auto-Player</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <div class="header">
+    <span class="logo">&#127891;</span>
+    <h1>BrainPOP Auto-Player</h1>
+  </div>
+
+  <div id="status-section" class="section">
+    <div id="state-badge" class="state-badge state-idle">Idle</div>
+    <div id="topic-title" class="topic-title"></div>
+    <div id="progress" class="progress"></div>
+    <div id="error-msg" class="error-msg hidden"></div>
+  </div>
+
+  <div class="section">
+    <label class="section-label">Play Mode</label>
+    <div class="mode-group">
+      <label class="mode-option">
+        <input type="radio" name="playMode" value="sequential" checked>
+        <span>Sequential</span>
+      </label>
+      <label class="mode-option">
+        <input type="radio" name="playMode" value="random">
+        <span>Random</span>
+      </label>
+    </div>
+  </div>
+
+  <div class="section controls">
+    <button id="btn-playpause" class="btn btn-primary" disabled>Play</button>
+    <button id="btn-stop" class="btn btn-danger" disabled>Stop</button>
+  </div>
+
+  <div id="not-on-top" class="section hint hidden">
+    <p>Open <a id="brainpop-link" href="https://www.brainpop.com" target="_blank">brainpop.com</a> and log in, then press Play.</p>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>
