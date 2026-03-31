@@ -5,9 +5,7 @@
   "description": "Automatically plays BrainPOP topic videos in sequence or random order.",
   "permissions": [
     "storage",
-    "tabs",
-    "scripting",
-    "alarms"
+    "tabs"
   ],
   "host_permissions": [
     "https://www.brainpop.com/*"

@@ -356,6 +356,20 @@
       return false;
     }
 
+    if (type === MSG.PAUSE_VIDEO) {
+      const video = document.querySelector('video');
+      if (video) video.pause();
+      sendResponse({ ok: true });
+      return false;
+    }
+
+    if (type === MSG.RESUME_VIDEO) {
+      const video = document.querySelector('video');
+      if (video) video.play();
+      sendResponse({ ok: true });
+      return false;
+    }
+
     return false;
   });
 

@@ -16,6 +16,8 @@ const MSG = {
   CLICK_WATCH_MOVIE: 'CLICK_WATCH_MOVIE',
   CLICK_PLAY: 'CLICK_PLAY',
   OBSERVE_VIDEO_END: 'OBSERVE_VIDEO_END',
+  PAUSE_VIDEO: 'PAUSE_VIDEO',
+  RESUME_VIDEO: 'RESUME_VIDEO',
   CANCEL: 'CANCEL',
   GET_STATE: 'GET_STATE',
   START: 'START',
@@ -134,25 +136,6 @@ async function pushStateToPopup(session, settings) {
   });
 }
 
-// ─── Keep-alive alarm ─────────────────────────────────────────────────────────
-
-const KEEPALIVE_ALARM = 'brainpop_keepalive';
-
-function startKeepalive() {
-  chrome.alarms.create(KEEPALIVE_ALARM, { periodInMinutes: 0.4 }); // ~24s
-}
-
-function stopKeepalive() {
-  chrome.alarms.clear(KEEPALIVE_ALARM);
-}
-
-chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === KEEPALIVE_ALARM) {
-    // Just waking the SW — nothing to do
-    log('keepalive ping');
-  }
-});
-
 // ─── Navigation helpers ───────────────────────────────────────────────────────
 
 async function navigateToUrl(tabId, url) {
@@ -224,7 +207,6 @@ async function handleStart(tabId) {
   await saveSession(session);
   const settings = await getSettings();
   await pushStateToPopup(session, settings);
-  startKeepalive();
   log('Starting — collecting links from tab', tabId);
   await sendToContent(tabId, { type: MSG.COLLECT_LINKS, timeoutMs: 10000 });
 }
@@ -374,7 +356,6 @@ async function handleVideoEnded(tabId) {
     if (nextIndex === null) {
       log('All topics played — done');
       await transition(STATES.DONE, {});
-      stopKeepalive();
       return;
     }
 
@@ -433,7 +414,6 @@ async function handleActionFailed(action, reason, tabId) {
 
 async function handleError(message, tabId) {
   log('Error:', message);
-  stopKeepalive();
   await transition(STATES.ERROR, { lastError: message });
   // Auto-reset to IDLE after 5 seconds
   setTimeout(async () => {
@@ -446,20 +426,11 @@ async function handleError(message, tabId) {
 
 async function handleStop(tabId) {
   log('Stopping');
-  stopKeepalive();
   if (tabId) {
     // Cancel any pending content script operation
     await sendToContent(tabId, { type: MSG.CANCEL });
     // Pause the video if playing
-    try {
-      await chrome.scripting.executeScript({
-        target: { tabId },
-        func: () => {
-          const video = document.querySelector('video');
-          if (video) video.pause();
-        },
-      });
-    } catch (_) {}
+    await sendToContent(tabId, { type: MSG.PAUSE_VIDEO });
   }
   await clearSession();
   const idleSession = { state: STATES.IDLE, activeTabId: null, currentIndex: 0, lastError: null };
@@ -472,38 +443,16 @@ async function handlePause(tabId) {
   const session = await getSession();
   if (!session || session.state !== STATES.PLAYING) return;
 
-  // Pause the video via scripting
-  try {
-    await chrome.scripting.executeScript({
-      target: { tabId },
-      func: () => {
-        const video = document.querySelector('video');
-        if (video) video.pause();
-      },
-    });
-  } catch (_) {}
-
+  await sendToContent(tabId, { type: MSG.PAUSE_VIDEO });
   await transition(STATES.PAUSED, { pausedAt: Date.now() });
-  stopKeepalive();
 }
 
 async function handleResume(tabId) {
   const session = await getSession();
   if (!session || session.state !== STATES.PAUSED) return;
 
-  // Resume the video via scripting
-  try {
-    await chrome.scripting.executeScript({
-      target: { tabId },
-      func: () => {
-        const video = document.querySelector('video');
-        if (video) video.play();
-      },
-    });
-  } catch (_) {}
-
+  await sendToContent(tabId, { type: MSG.RESUME_VIDEO });
   await transition(STATES.PLAYING, { pausedAt: null });
-  startKeepalive();
   await sendToContent(tabId, { type: MSG.OBSERVE_VIDEO_END });
 }
 
