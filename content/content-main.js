@@ -119,12 +119,24 @@
           try { fullUrl = new URL(href, window.location.origin).href; } catch (_) { continue; }
           const urlPath = new URL(fullUrl).pathname;
           if (!TOPIC_URL_PATTERN.test(urlPath)) continue;
-          if (links.has(fullUrl)) continue; // dedup
 
-          const title = resolveTitle(el, urlPath);
-          links.set(fullUrl, title);
-          linkSections.set(fullUrl, sectionName);
-          sections.get(sectionName).push(fullUrl);
+          // Global dedup: add to links once (first title wins)
+          if (!links.has(fullUrl)) {
+            links.set(fullUrl, resolveTitle(el, urlPath));
+          }
+
+          // Section membership: a URL may appear in multiple sections (cross-listing).
+          // Track ALL sections for each URL so the filter can include it when ANY
+          // of its sections is enabled.
+          if (!linkSections.has(fullUrl)) linkSections.set(fullUrl, []);
+          if (!linkSections.get(fullUrl).includes(sectionName)) {
+            linkSections.get(fullUrl).push(sectionName);
+          }
+
+          // Section's own URL list (for display counts in popup)
+          if (!sections.get(sectionName).includes(fullUrl)) {
+            sections.get(sectionName).push(fullUrl);
+          }
         }
       }
       console.log(`[BrainPOP AutoPlayer] collectTopicLinks: found ${links.size} topic links in ${sectionOrder.length} sections`);
@@ -337,7 +349,7 @@
 
     // Start heartbeat
     heartbeatInterval = setInterval(() => {
-      chrome.runtime.sendMessage({ type: MSG.HEARTBEAT }).catch(() => {});
+      postMessage({ type: MSG.HEARTBEAT });
     }, 20000);
 
     try {
@@ -348,9 +360,7 @@
     }
 
     console.log('[BP] VIDEO_ENDED — sending to SW');
-    chrome.runtime.sendMessage({ type: MSG.VIDEO_ENDED }).catch((err) => {
-      console.log('[BP] VIDEO_ENDED sendMessage failed:', err.message);
-    });
+    postMessage({ type: MSG.VIDEO_ENDED });
   }
 
   function stopHeartbeat() {
@@ -360,11 +370,25 @@
     }
   }
 
+  // ─── Safe message sender ─────────────────────────────────────────────────────
+  // chrome.runtime.sendMessage throws synchronously with "Extension context
+  // invalidated" when the extension is reloaded while this content script is
+  // still alive. Wrapping in try-catch prevents uncaught errors.
+
+  function postMessage(msg) {
+    try {
+      chrome.runtime.sendMessage(msg).catch(() => {});
+    } catch (_) {
+      // Extension was reloaded — stop the SPA nav poll and silently ignore
+      clearInterval(navPollInterval);
+    }
+  }
+
   // ─── SPA navigation detection ────────────────────────────────────────────────
   // BrainPOP uses Vue Router (pushState) — MutationObserver on documentElement
   // doesn't catch URL changes, so we poll every 300ms instead.
 
-  setInterval(() => {
+  const navPollInterval = setInterval(() => {
     const currentUrl = window.location.href;
     if (currentUrl !== lastKnownUrl) {
       lastKnownUrl = currentUrl;
@@ -389,7 +413,7 @@
       const timeout = message.timeoutMs || 8000;
       collectTopicLinksAsync(timeout).then((result) => {
         if (result.links.length > 0) {
-          chrome.runtime.sendMessage({
+          postMessage({
             type: MSG.LINKS_COLLECTED,
             payload: {
               links: result.links,
@@ -399,18 +423,18 @@
               linkSections: result.linkSections,
               gradeLevel: result.gradeLevel,
             },
-          }).catch(() => {});
+          });
         } else {
-          chrome.runtime.sendMessage({
+          postMessage({
             type: MSG.ACTION_FAILED,
             payload: { action: 'COLLECT_LINKS', reason: 'No topic links found on this page' },
-          }).catch(() => {});
+          });
         }
       }).catch((err) => {
-        chrome.runtime.sendMessage({
+        postMessage({
           type: MSG.ACTION_FAILED,
           payload: { action: 'COLLECT_LINKS', reason: err.message },
-        }).catch(() => {});
+        });
       });
       sendResponse({ ok: true });
       return false;
@@ -419,12 +443,9 @@
     if (type === MSG.CLICK_WATCH_MOVIE) {
       const timeout = message.timeoutMs || 10000;
       clickWatchMovie(timeout).then(() => {
-        chrome.runtime.sendMessage({ type: MSG.WATCH_MOVIE_CLICKED }).catch(() => {});
+        postMessage({ type: MSG.WATCH_MOVIE_CLICKED });
       }).catch((err) => {
-        chrome.runtime.sendMessage({
-          type: MSG.ACTION_FAILED,
-          payload: { action: 'CLICK_WATCH_MOVIE', reason: err.message },
-        }).catch(() => {});
+        postMessage({ type: MSG.ACTION_FAILED, payload: { action: 'CLICK_WATCH_MOVIE', reason: err.message } });
       });
       sendResponse({ ok: true });
       return false;
@@ -433,12 +454,9 @@
     if (type === MSG.CLICK_PLAY) {
       const timeout = message.timeoutMs || 8000;
       clickPlay(timeout).then(() => {
-        chrome.runtime.sendMessage({ type: MSG.PLAY_CLICKED }).catch(() => {});
+        postMessage({ type: MSG.PLAY_CLICKED });
       }).catch((err) => {
-        chrome.runtime.sendMessage({
-          type: MSG.ACTION_FAILED,
-          payload: { action: 'CLICK_PLAY', reason: err.message },
-        }).catch(() => {});
+        postMessage({ type: MSG.ACTION_FAILED, payload: { action: 'CLICK_PLAY', reason: err.message } });
       });
       sendResponse({ ok: true });
       return false;
@@ -446,10 +464,7 @@
 
     if (type === MSG.OBSERVE_VIDEO_END) {
       startObservingVideoEnd().catch((err) => {
-        chrome.runtime.sendMessage({
-          type: MSG.ACTION_FAILED,
-          payload: { action: 'OBSERVE_VIDEO_END', reason: err.message },
-        }).catch(() => {});
+        postMessage({ type: MSG.ACTION_FAILED, payload: { action: 'OBSERVE_VIDEO_END', reason: err.message } });
       });
       sendResponse({ ok: true });
       return false;
@@ -479,12 +494,7 @@
     setTimeout(() => {
       const pageType = detectPageType(url);
       console.log('[BP] sendPageReady: url=', url, 'pageType=', pageType);
-      chrome.runtime.sendMessage({
-        type: MSG.PAGE_READY,
-        payload: { url, pageType },
-      }).catch((err) => {
-        console.log('[BP] sendPageReady: sendMessage failed =', err.message);
-      });
+      postMessage({ type: MSG.PAGE_READY, payload: { url, pageType } });
     }, 300);
   }
 

@@ -111,18 +111,28 @@ function log(msg, ...args) {
 async function pushStateToPopup(session, settings) {
   if (!session) return;
   const playlist = await getPlaylist();
-  const total = playlist?.links?.length || 0;
+
+  // Use the filtered play queue stored in session, not the raw playlist.
+  // playlist.links is the full unfiltered list; session._topicUrls is what
+  // is actually being played (post-section-filter). Indexing into the wrong
+  // list produces mismatched titles.
+  const activeUrls = session._topicUrls || null;
+  const total = activeUrls?.length ?? playlist?.links?.length ?? 0;
 
   let currentUrl = '';
-  if (playlist?.links) {
+  if (activeUrls) {
     if (settings?.playMode === 'random' && session.shuffledOrder) {
-      currentUrl = playlist.links[session.shuffledOrder[session.currentIndex]] || '';
+      currentUrl = activeUrls[session.shuffledOrder[session.currentIndex]] || '';
     } else {
-      currentUrl = playlist.links[session.currentIndex] || '';
+      currentUrl = activeUrls[session.currentIndex] || '';
     }
   }
 
-  const currentTitle = playlist?.topicTitles?.[currentUrl] || currentUrl;
+  // Prefer the title stored in session at navigation time (most reliable).
+  // Fall back to topicTitles lookup, then bare URL.
+  const currentTitle = session.currentTopicTitle
+    || playlist?.topicTitles?.[currentUrl]
+    || currentUrl;
 
   const payload = {
     state: session.state,
@@ -218,6 +228,21 @@ async function handleScan(tabId) {
   await pushStateToPopup(session, settings);
   log('Scanning sections from tab', tabId);
   await sendToContent(tabId, { type: MSG.COLLECT_LINKS, timeoutMs: 10000 });
+
+  // SW-side safety net: if no response arrives within 15s, force-reset to IDLE.
+  // This covers cases where the content script is destroyed mid-scan (page reload,
+  // navigation, extension reload) and can no longer send ACTION_FAILED.
+  setTimeout(async () => {
+    const current = await getSession();
+    if (current?.scanOnly && current.state === STATES.COLLECTING && current.activeTabId === tabId) {
+      log('Scan safety timeout — aborting to IDLE');
+      await sendToContent(tabId, { type: MSG.CANCEL }).catch(() => {});
+      const idleSession = { state: STATES.IDLE, activeTabId: null, currentIndex: 0, lastError: null };
+      await saveSession(idleSession);
+      const s = await getSettings();
+      await pushStateToPopup(idleSession, s);
+    }
+  }, 15000);
 }
 
 async function handleStart(tabId) {
@@ -236,13 +261,18 @@ async function handleStart(tabId) {
   await sendToContent(tabId, { type: MSG.COLLECT_LINKS, timeoutMs: 10000 });
 }
 
-// Pure helper — filter links by disabled sections
+// Pure helper — filter links by disabled sections.
+// linkSections[url] is now string[] (all sections the URL belongs to).
+// A URL is included if it has no section info OR at least one of its
+// sections is NOT disabled (i.e. it belongs to at least one enabled section).
 function applySectionFilter(links, linkSections, disabledSections) {
   if (!disabledSections || disabledSections.length === 0) return links;
   const disabled = new Set(disabledSections);
   return links.filter(url => {
-    const section = linkSections?.[url];
-    return !section || !disabled.has(section);
+    const sectionList = linkSections?.[url];
+    if (!sectionList || sectionList.length === 0) return true; // no section info → include
+    // Include if ANY section is enabled (not in disabled set)
+    return sectionList.some(s => !disabled.has(s));
   });
 }
 
@@ -296,6 +326,7 @@ async function handleLinksCollected(links, topicTitles, sections, sectionOrder, 
     _totalCount: filteredLinks.length,
     _topicUrls: filteredLinks,
     shuffledOrder,
+    currentTopicTitle: topicTitles?.[firstUrl] || '',
     retryCount: 0,
   });
 
@@ -316,6 +347,23 @@ async function handlePageReady(url, pageType, tabId) {
 
   const state = session.state;
 
+  // Scan in progress — handle page transitions
+  if (state === STATES.COLLECTING && session.scanOnly) {
+    if (pageType === PAGE_TYPES.TOP) {
+      // Page reloaded on the top page: old content script is gone, retry scan
+      log('Page reloaded during scan — retrying COLLECT_LINKS');
+      await sendToContent(tabId, { type: MSG.COLLECT_LINKS, timeoutMs: 10000 });
+    } else {
+      // User navigated away from top page during scan — abort
+      log('Navigated away from top during scan — aborting to IDLE');
+      const idleSession = { state: STATES.IDLE, activeTabId: null, currentIndex: 0, lastError: null };
+      await saveSession(idleSession);
+      const settings = await getSettings();
+      await pushStateToPopup(idleSession, settings);
+    }
+    return;
+  }
+
   if (state === STATES.NAVIGATING_TO_TOPIC && pageType === PAGE_TYPES.TOPIC) {
     await onTopicPageReady(session, tabId);
     return;
@@ -332,8 +380,7 @@ async function handlePageReady(url, pageType, tabId) {
 
   // If user navigated away manually
   if (state === STATES.PLAYING || state === STATES.CLICKING_PLAY) {
-    const playlist = await getPlaylist();
-    const expectedUrl = playlist?.links?.[session.currentIndex];
+    const expectedUrl = resolveTopicUrl(session, session.currentIndex);
     if (expectedUrl && !url.startsWith(expectedUrl.replace(/\/$/, ''))) {
       log('User navigated away — pausing');
       await transition(STATES.PAUSED, { lastError: 'Navigated away from player page' });
@@ -395,9 +442,9 @@ async function handleVideoEnded(tabId) {
     const currentSession = await getSession();
     if (!currentSession || currentSession.state !== STATES.PLAYING) return;
 
-    const playlist = await getPlaylist();
-    const links = playlist?.links || [];
-    const total = links.length;
+    // Use session._topicUrls (section-filtered play queue), not playlist.links
+    const activeUrls = currentSession._topicUrls || [];
+    const total = activeUrls.length;
 
     let nextIndex;
     if (settings.playMode === 'random') {
@@ -416,11 +463,15 @@ async function handleVideoEnded(tabId) {
     }
 
     const nextUrl = settings.playMode === 'random'
-      ? links[currentSession.shuffledOrder[nextIndex]]
-      : links[nextIndex];
+      ? activeUrls[currentSession.shuffledOrder[nextIndex]]
+      : activeUrls[nextIndex];
+
+    const playlist = await getPlaylist();
+    const nextTitle = playlist?.topicTitles?.[nextUrl] || '';
 
     await transition(STATES.NAVIGATING_TO_TOPIC, {
       currentIndex: nextIndex,
+      currentTopicTitle: nextTitle,
       retryCount: 0,
     });
 
@@ -569,16 +620,19 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       const session = await getSession();
       const settings = await getSettings();
       const playlist = await getPlaylist();
-      const total = playlist?.links?.length || 0;
+      const activeUrls = session?._topicUrls || null;
+      const total = activeUrls?.length ?? playlist?.links?.length ?? 0;
       let currentUrl = '';
-      if (session && playlist?.links) {
+      if (session && activeUrls) {
         if (settings.playMode === 'random' && session.shuffledOrder) {
-          currentUrl = playlist.links[session.shuffledOrder[session.currentIndex]] || '';
+          currentUrl = activeUrls[session.shuffledOrder[session.currentIndex]] || '';
         } else {
-          currentUrl = playlist.links[session.currentIndex] || '';
+          currentUrl = activeUrls[session.currentIndex] || '';
         }
       }
-      const currentTitle = playlist?.topicTitles?.[currentUrl] || '';
+      const currentTitle = session?.currentTopicTitle
+        || playlist?.topicTitles?.[currentUrl]
+        || '';
       sendResponse({
         state: session?.state || STATES.IDLE,
         currentIndex: session?.currentIndex || 0,
