@@ -51,6 +51,14 @@ const SELECTORS = {
     'video',
   ],
 
+  // Section containers on the top page — each wraps one collection (H2 title + topic links).
+  // Confirmed via DOM diagnostic: div.collection_info_container contains an H2 and a
+  // div.content_container with the topic links.
+  // NOTE: do NOT use data-v-* Vue scoped attributes — they change between deployments.
+  SECTION_CONTAINERS: [
+    'div.collection_info_container',
+  ],
+
   // Iframe that might wrap the player (not used on BrainPOP currently, kept as fallback)
   PLAYER_IFRAME: [
     'iframe[src*="player"]',

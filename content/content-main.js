@@ -36,33 +36,118 @@
 
   // ─── Topic link collection ───────────────────────────────────────────────────
 
-  function harvestLinksFromDom() {
-    const links = new Map(); // url → title
-
-    // Broad sweep: all <a href> on the page, filtered by URL pattern
-    const allAnchors = document.querySelectorAll('a[href]');
-    for (const el of allAnchors) {
-      const href = el.getAttribute('href');
-      if (!href) continue;
-
-      let fullUrl;
-      try { fullUrl = new URL(href, window.location.origin).href; } catch (_) { continue; }
-
-      const urlPath = new URL(fullUrl).pathname;
-      if (!TOPIC_URL_PATTERN.test(urlPath)) continue;
-      if (links.has(fullUrl)) continue;
-
-      const title = (el.textContent || '').trim()
-        || el.getAttribute('aria-label')?.trim()
-        || el.querySelector('img')?.getAttribute('alt')?.trim()
-        || urlPath.split('/').filter(Boolean).pop();
-
-      links.set(fullUrl, title || fullUrl);
+  // Detect the currently active Grade Level filter label.
+  // BrainPOP uses a Bootstrap-Vue dropdown (#gradesSelect) whose selected value
+  // is displayed inside a .dropdown_label span.
+  function detectGradeLevel() {
+    // Strategy 1: #gradesSelect .dropdown_label — confirmed via DOM diagnostic
+    const label = document.querySelector('#gradesSelect .dropdown_label');
+    if (label) {
+      const text = label.textContent.trim();
+      if (text) return text;
     }
 
-    console.log(`[BrainPOP AutoPlayer] collectTopicLinks: found ${links.size} topic links`);
+    // Strategy 2: toggle button text as fallback (same dropdown, different node)
+    const toggle = document.querySelector('#gradesSelect__BV_toggle_');
+    if (toggle) {
+      // The button may contain an icon element — grab only the direct text nodes
+      const text = [...toggle.childNodes]
+        .filter(n => n.nodeType === Node.TEXT_NODE)
+        .map(n => n.textContent.trim())
+        .join(' ')
+        .trim();
+      if (text) return text;
+      // Full text content as last resort
+      const full = toggle.textContent.trim();
+      if (full) return full;
+    }
+
+    // Strategy 3: URL query param (?grade=3 etc.)
+    for (const key of ['grade', 'level', 'gradeLevel', 'grade_level']) {
+      const val = new URLSearchParams(window.location.search).get(key);
+      if (val) return val;
+    }
+
+    return null;
+  }
+
+  // Extract section name from a collection_info_container element.
+  // H2 text looks like "Mindfulness (6)" — strip the trailing count.
+  function extractSectionName(el, index) {
+    const h2 = el.querySelector('h2');
+    if (h2) {
+      const name = h2.textContent.trim().replace(/\s*\(\d+\)\s*$/, '').trim();
+      if (name) return name;
+    }
+    return `Section ${index + 1}`;
+  }
+
+  // Resolve display title for a topic anchor element.
+  function resolveTitle(el, urlPath) {
+    return (el.textContent || '').trim()
+      || el.getAttribute('aria-label')?.trim()
+      || el.querySelector('img')?.getAttribute('alt')?.trim()
+      || urlPath.split('/').filter(Boolean).pop()
+      || urlPath;
+  }
+
+  function harvestLinksFromDom() {
+    const links = new Map();       // url → title
+    const linkSections = new Map(); // url → sectionName
+    const sections = new Map();     // sectionName → url[]
+    const sectionOrder = [];
+
+    // ── Section-aware collection ──────────────────────────────────────────────
+    // Selector confirmed via DOM diagnostic: div.collection_info_container
+    // Each container has an H2 ("Title (N)") and topic anchor links inside.
+    const sectionEls = [...document.querySelectorAll(SELECTORS.SECTION_CONTAINERS[0])];
+
+    if (sectionEls.length >= 2) {
+      for (let i = 0; i < sectionEls.length; i++) {
+        const sectionEl = sectionEls[i];
+        const sectionName = extractSectionName(sectionEl, i);
+
+        if (!sections.has(sectionName)) {
+          sections.set(sectionName, []);
+          sectionOrder.push(sectionName);
+        }
+
+        for (const el of sectionEl.querySelectorAll('a[href]')) {
+          const href = el.getAttribute('href');
+          if (!href) continue;
+          let fullUrl;
+          try { fullUrl = new URL(href, window.location.origin).href; } catch (_) { continue; }
+          const urlPath = new URL(fullUrl).pathname;
+          if (!TOPIC_URL_PATTERN.test(urlPath)) continue;
+          if (links.has(fullUrl)) continue; // dedup
+
+          const title = resolveTitle(el, urlPath);
+          links.set(fullUrl, title);
+          linkSections.set(fullUrl, sectionName);
+          sections.get(sectionName).push(fullUrl);
+        }
+      }
+      console.log(`[BrainPOP AutoPlayer] collectTopicLinks: found ${links.size} topic links in ${sectionOrder.length} sections`);
+    }
+
+    // ── Fallback: flat sweep (no section info) ────────────────────────────────
     if (links.size === 0) {
-      // Log all unique path structures to help debug selector issues
+      console.log('[BrainPOP AutoPlayer] collectTopicLinks: no sections found, falling back to flat sweep');
+      for (const el of document.querySelectorAll('a[href]')) {
+        const href = el.getAttribute('href');
+        if (!href) continue;
+        let fullUrl;
+        try { fullUrl = new URL(href, window.location.origin).href; } catch (_) { continue; }
+        const urlPath = new URL(fullUrl).pathname;
+        if (!TOPIC_URL_PATTERN.test(urlPath)) continue;
+        if (links.has(fullUrl)) continue;
+        links.set(fullUrl, resolveTitle(el, urlPath));
+      }
+      console.log(`[BrainPOP AutoPlayer] collectTopicLinks: found ${links.size} topic links (flat)`);
+    }
+
+    if (links.size === 0) {
+      // Log sample hrefs to help debug selector issues
       const paths = new Set();
       document.querySelectorAll('a[href^="/"]').forEach(a => {
         const segs = a.getAttribute('href').split('/').filter(Boolean).length;
@@ -71,7 +156,14 @@
       console.log('[BrainPOP AutoPlayer] Sample hrefs on page (2-4 segments):', [...paths].slice(0, 20));
     }
 
-    return { links: [...links.keys()], topicTitles: Object.fromEntries(links) };
+    return {
+      links: [...links.keys()],
+      topicTitles: Object.fromEntries(links),
+      sections: Object.fromEntries(sections),
+      sectionOrder,
+      linkSections: Object.fromEntries(linkSections),
+      gradeLevel: detectGradeLevel(),
+    };
   }
 
   // Wait for topic links to appear in the SPA-rendered DOM, then collect
@@ -299,7 +391,14 @@
         if (result.links.length > 0) {
           chrome.runtime.sendMessage({
             type: MSG.LINKS_COLLECTED,
-            payload: { links: result.links, topicTitles: result.topicTitles },
+            payload: {
+              links: result.links,
+              topicTitles: result.topicTitles,
+              sections: result.sections,
+              sectionOrder: result.sectionOrder,
+              linkSections: result.linkSections,
+              gradeLevel: result.gradeLevel,
+            },
           }).catch(() => {});
         } else {
           chrome.runtime.sendMessage({

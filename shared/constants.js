@@ -19,6 +19,8 @@ const MSG = {
   CANCEL: 'CANCEL',
 
   // Popup ↔ Background
+  SCAN: 'SCAN',
+  SET_SECTION_FILTER: 'SET_SECTION_FILTER',
   GET_STATE: 'GET_STATE',
   START: 'START',
   STOP: 'STOP',
@@ -66,4 +68,5 @@ const DEFAULT_SETTINGS = {
   playButtonTimeoutMs: 8000,
   retryLimit: 3,
   debugLogging: false,
+  disabledSections: [], // opt-out: section names the user has turned OFF (empty = all enabled)
 };

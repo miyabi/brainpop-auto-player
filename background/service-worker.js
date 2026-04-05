@@ -19,6 +19,8 @@ const MSG = {
   PAUSE_VIDEO: 'PAUSE_VIDEO',
   RESUME_VIDEO: 'RESUME_VIDEO',
   CANCEL: 'CANCEL',
+  SCAN: 'SCAN',
+  SET_SECTION_FILTER: 'SET_SECTION_FILTER',
   GET_STATE: 'GET_STATE',
   START: 'START',
   STOP: 'STOP',
@@ -62,6 +64,7 @@ const DEFAULT_SETTINGS = {
   playButtonTimeoutMs: 8000,
   retryLimit: 3,
   debugLogging: false,
+  disabledSections: [], // opt-out: section names the user has turned OFF (empty = all enabled)
 };
 
 // ─── State helpers ────────────────────────────────────────────────────────────
@@ -129,6 +132,11 @@ async function pushStateToPopup(session, settings) {
     currentTopicUrl: currentUrl,
     mode: settings?.playMode || 'sequential',
     error: session.lastError || null,
+    scanning: session.scanOnly || false,
+    gradeLevel: playlist?.gradeLevel || null,
+    sections: playlist?.sectionOrder || [],
+    disabledSections: settings?.disabledSections || [],
+    hasSectionData: (playlist?.sectionOrder?.length ?? 0) > 0,
   };
 
   chrome.runtime.sendMessage({ type: MSG.STATE_UPDATE, payload }).catch(() => {
@@ -195,6 +203,23 @@ async function transition(newState, updates = {}) {
 
 // ─── Main handlers ────────────────────────────────────────────────────────────
 
+async function handleScan(tabId) {
+  const session = {
+    state: STATES.COLLECTING,
+    activeTabId: tabId,
+    currentIndex: -1,
+    retryCount: 0,
+    lastError: null,
+    pausedAt: null,
+    scanOnly: true,
+  };
+  await saveSession(session);
+  const settings = await getSettings();
+  await pushStateToPopup(session, settings);
+  log('Scanning sections from tab', tabId);
+  await sendToContent(tabId, { type: MSG.COLLECT_LINKS, timeoutMs: 10000 });
+}
+
 async function handleStart(tabId) {
   const session = {
     state: STATES.COLLECTING,
@@ -211,7 +236,17 @@ async function handleStart(tabId) {
   await sendToContent(tabId, { type: MSG.COLLECT_LINKS, timeoutMs: 10000 });
 }
 
-async function handleLinksCollected(links, topicTitles, tabId) {
+// Pure helper — filter links by disabled sections
+function applySectionFilter(links, linkSections, disabledSections) {
+  if (!disabledSections || disabledSections.length === 0) return links;
+  const disabled = new Set(disabledSections);
+  return links.filter(url => {
+    const section = linkSections?.[url];
+    return !section || !disabled.has(section);
+  });
+}
+
+async function handleLinksCollected(links, topicTitles, sections, sectionOrder, linkSections, gradeLevel, tabId) {
   if (!links || links.length === 0) {
     await handleError('No topic links found on this page', tabId);
     return;
@@ -221,24 +256,45 @@ async function handleLinksCollected(links, topicTitles, tabId) {
     sourceUrl: (await chrome.tabs.get(tabId)).url,
     links,
     topicTitles: topicTitles || {},
+    sections: sections || {},
+    sectionOrder: sectionOrder || [],
+    linkSections: linkSections || {},
+    gradeLevel: gradeLevel || null,
     collectedAt: Date.now(),
   });
 
-  const settings = await getSettings();
-  let shuffledOrder = null;
-  if (settings.playMode === 'random') {
-    shuffledOrder = buildShuffledOrder(links.length);
+  // If triggered by Scan (not Play), return to IDLE — don't navigate
+  const session = await getSession();
+  if (session?.scanOnly) {
+    log('Scan complete — returning to IDLE');
+    const idleSession = { state: STATES.IDLE, activeTabId: null, currentIndex: 0, lastError: null };
+    await saveSession(idleSession);
+    const settings = await getSettings();
+    await pushStateToPopup(idleSession, settings);
+    return;
   }
 
-  const firstIndex = 0;
-  const firstUrl = settings.playMode === 'random'
-    ? links[shuffledOrder[0]]
-    : links[0];
+  const settings = await getSettings();
+  const filteredLinks = applySectionFilter(links, linkSections || {}, settings.disabledSections || []);
 
-  const session = await transition(STATES.NAVIGATING_TO_TOPIC, {
-    currentIndex: firstIndex,
-    _totalCount: links.length,
-    _topicUrls: links,
+  if (filteredLinks.length === 0) {
+    await handleError('All sections are disabled — enable at least one section to play', tabId);
+    return;
+  }
+
+  let shuffledOrder = null;
+  if (settings.playMode === 'random') {
+    shuffledOrder = buildShuffledOrder(filteredLinks.length);
+  }
+
+  const firstUrl = settings.playMode === 'random'
+    ? filteredLinks[shuffledOrder[0]]
+    : filteredLinks[0];
+
+  await transition(STATES.NAVIGATING_TO_TOPIC, {
+    currentIndex: 0,
+    _totalCount: filteredLinks.length,
+    _topicUrls: filteredLinks,
     shuffledOrder,
     retryCount: 0,
   });
@@ -471,8 +527,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     }
 
     if (type === MSG.LINKS_COLLECTED) {
-      const { links, topicTitles } = payload || {};
-      await handleLinksCollected(links, topicTitles, tabId);
+      const { links, topicTitles, sections, sectionOrder, linkSections, gradeLevel } = payload || {};
+      await handleLinksCollected(links, topicTitles, sections, sectionOrder, linkSections, gradeLevel, tabId);
       sendResponse({ ok: true });
       return;
     }
@@ -532,7 +588,20 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         mode: settings.playMode,
         error: session?.lastError || null,
         settings,
+        gradeLevel: playlist?.gradeLevel || null,
+        sections: playlist?.sectionOrder || [],
+        disabledSections: settings.disabledSections || [],
+        hasSectionData: (playlist?.sectionOrder?.length ?? 0) > 0,
       });
+      return;
+    }
+
+    if (type === MSG.SCAN) {
+      const { tabId: popupTabId } = payload || {};
+      if (popupTabId) {
+        await handleScan(popupTabId);
+      }
+      sendResponse({ ok: true });
       return;
     }
 
@@ -569,6 +638,20 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (type === MSG.RESUME) {
       const session = await getSession();
       await handleResume(session?.activeTabId);
+      sendResponse({ ok: true });
+      return;
+    }
+
+    if (type === MSG.SET_SECTION_FILTER) {
+      const { sectionName, enabled } = payload || {};
+      const settings = await getSettings();
+      let disabled = [...(settings.disabledSections || [])];
+      if (enabled) {
+        disabled = disabled.filter(s => s !== sectionName);
+      } else {
+        if (!disabled.includes(sectionName)) disabled.push(sectionName);
+      }
+      await saveSettings({ disabledSections: disabled });
       sendResponse({ ok: true });
       return;
     }

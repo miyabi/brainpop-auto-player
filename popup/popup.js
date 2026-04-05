@@ -2,12 +2,14 @@
 // Sends messages to the background service worker and renders state.
 
 const MSG = {
+  SCAN: 'SCAN',
   GET_STATE: 'GET_STATE',
   START: 'START',
   STOP: 'STOP',
   PAUSE: 'PAUSE',
   RESUME: 'RESUME',
   SET_SETTINGS: 'SET_SETTINGS',
+  SET_SECTION_FILTER: 'SET_SECTION_FILTER',
   STATE_UPDATE: 'STATE_UPDATE',
 };
 
@@ -28,7 +30,7 @@ const STATES = {
 
 const STATE_LABELS = {
   [STATES.IDLE]: 'Idle',
-  [STATES.COLLECTING]: 'Collecting topics...',
+  [STATES.COLLECTING]: 'Collecting topics...', // overridden to 'Scanning sections...' when scanOnly
   [STATES.NAVIGATING_TO_TOPIC]: 'Navigating...',
   [STATES.CLICKING_WATCH_MOVIE]: 'Opening movie...',
   [STATES.WAITING_FOR_PLAYER]: 'Loading player...',
@@ -54,14 +56,21 @@ const STATE_BADGE_CLASS = {
 
 // ─── DOM references ───────────────────────────────────────────────────────────
 
-const stateBadge  = document.getElementById('state-badge');
-const topicTitle  = document.getElementById('topic-title');
-const progressEl  = document.getElementById('progress');
-const errorMsg    = document.getElementById('error-msg');
-const notOnTop    = document.getElementById('not-on-top');
-const btnPlayPause = document.getElementById('btn-playpause');
-const btnStop     = document.getElementById('btn-stop');
-const modeRadios  = document.querySelectorAll('input[name="playMode"]');
+const stateBadge    = document.getElementById('state-badge');
+const topicTitle    = document.getElementById('topic-title');
+const progressEl    = document.getElementById('progress');
+const errorMsg      = document.getElementById('error-msg');
+const notOnTop      = document.getElementById('not-on-top');
+const btnPlayPause  = document.getElementById('btn-playpause');
+const btnStop       = document.getElementById('btn-stop');
+const modeRadios    = document.querySelectorAll('input[name="playMode"]');
+const sectionsPanel  = document.getElementById('sections-panel');
+const sectionsEmpty  = document.getElementById('sections-empty');
+const btnScan        = document.getElementById('btn-scan');
+const sectionsHeader = document.getElementById('sections-header');
+const sectionsLabel  = document.getElementById('sections-label');
+const btnRescan      = document.getElementById('btn-rescan');
+const sectionsList   = document.getElementById('sections-list');
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -91,10 +100,12 @@ function isTopPage(url) {
 // ─── Render ───────────────────────────────────────────────────────────────────
 
 function render(data, onTopPage) {
-  const { state, currentIndex, total, currentTopicTitle, mode, error } = data;
+  const { state, currentIndex, total, currentTopicTitle, mode, error, scanning } = data;
 
-  // State badge
-  stateBadge.textContent = STATE_LABELS[state] || state;
+  // State badge (scanning overrides the generic "Collecting topics..." label)
+  stateBadge.textContent = (state === STATES.COLLECTING && scanning)
+    ? 'Scanning sections...'
+    : (STATE_LABELS[state] || state);
   stateBadge.className = `state-badge ${STATE_BADGE_CLASS[state] || 'state-idle'}`;
 
   // Topic title — only show once playback has started
@@ -148,7 +159,92 @@ function render(data, onTopPage) {
   } else {
     btnPlayPause.textContent = 'Play';
   }
+
+  renderSections(data.sections || [], data.disabledSections || [], data.hasSectionData || false, onTopPage, state, data.gradeLevel || null);
 }
+
+// ─── Sections panel ───────────────────────────────────────────────────────────
+
+function renderSections(sectionNames, disabledSections, hasSectionData, onTopPage, state, gradeLevel) {
+  const isIdle = state === STATES.IDLE || state === STATES.DONE || state === STATES.ERROR;
+
+  if (!hasSectionData) {
+    // Show scan prompt when user is on top page and not busy
+    if (onTopPage && isIdle) {
+      sectionsPanel.classList.remove('hidden');
+      sectionsEmpty.classList.remove('hidden');
+      sectionsHeader.classList.add('hidden');
+      btnScan.disabled = false;
+    } else {
+      sectionsPanel.classList.add('hidden');
+    }
+    return;
+  }
+
+  // Section data available — show header (with rescan) + list
+  sectionsPanel.classList.remove('hidden');
+  sectionsEmpty.classList.add('hidden');
+  sectionsHeader.classList.remove('hidden');
+  // Enable/disable rescan based on idle state
+  btnRescan.disabled = !isIdle;
+
+  // Show grade level as label if available, otherwise fall back to "Sections"
+  sectionsLabel.textContent = gradeLevel || 'Sections';
+
+  const disabledSet = new Set(disabledSections);
+
+  // Rebuild list only when section names change (preserves scroll position)
+  const currentNames = [...sectionsList.querySelectorAll('[data-section]')]
+    .map(el => el.dataset.section);
+  const namesChanged = JSON.stringify(currentNames) !== JSON.stringify(sectionNames);
+
+  if (namesChanged) {
+    sectionsList.innerHTML = '';
+    for (const name of sectionNames) {
+      const label = document.createElement('label');
+      label.className = `section-item${disabledSet.has(name) ? ' is-disabled' : ''}`;
+      label.dataset.section = name;
+
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = !disabledSet.has(name);
+      cb.addEventListener('change', async () => {
+        label.classList.toggle('is-disabled', !cb.checked);
+        await send(MSG.SET_SECTION_FILTER, { sectionName: name, enabled: cb.checked });
+      });
+
+      const span = document.createElement('span');
+      span.textContent = name;
+
+      label.appendChild(cb);
+      label.appendChild(span);
+      sectionsList.appendChild(label);
+    }
+  } else {
+    // Just sync checkbox states without rebuilding DOM
+    for (const name of sectionNames) {
+      const label = sectionsList.querySelector(`[data-section="${CSS.escape(name)}"]`);
+      if (!label) continue;
+      const cb = label.querySelector('input');
+      cb.checked = !disabledSet.has(name);
+      label.classList.toggle('is-disabled', disabledSet.has(name));
+    }
+  }
+}
+
+// Scan Sections button (first scan — no data yet)
+btnScan.addEventListener('click', async () => {
+  if (!currentTabId) return;
+  btnScan.disabled = true;
+  await send(MSG.SCAN, { tabId: currentTabId });
+});
+
+// Rescan button (refresh — data already loaded)
+btnRescan.addEventListener('click', async () => {
+  if (!currentTabId) return;
+  btnRescan.disabled = true;
+  await send(MSG.SCAN, { tabId: currentTabId });
+});
 
 // ─── Init ─────────────────────────────────────────────────────────────────────
 

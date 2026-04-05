@@ -173,3 +173,104 @@ body {
 .hidden {
   display: none !important;
 }
+
+/* ── Sections panel ─────────────────────────────────────────────────────────── */
+
+.sections-empty {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sections-empty .section-label {
+  margin-bottom: 0;
+  flex-shrink: 0;
+}
+
+.btn-scan {
+  padding: 3px 10px;
+  border: 1.5px solid var(--bp-teal);
+  border-radius: 5px;
+  background: none;
+  color: var(--bp-teal);
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+
+.btn-scan:hover:not(:disabled) {
+  background: var(--bp-teal);
+  color: white;
+}
+
+.btn-scan:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.sections-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.sections-header .section-label {
+  margin-bottom: 0;
+  flex-shrink: 0;
+}
+
+.btn-rescan {
+  background: none;
+  border: none;
+  padding: 0 2px;
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--bp-text-sub);
+  line-height: 1;
+  transition: color 0.15s, transform 0.2s;
+}
+
+.btn-rescan:hover:not(:disabled) {
+  color: var(--bp-teal);
+}
+
+.btn-rescan:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.sections-list {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.section-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  cursor: pointer;
+  padding: 2px 0;
+  user-select: none;
+}
+
+.section-item input[type="checkbox"] {
+  accent-color: var(--bp-teal);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.section-item span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.section-item.is-disabled span {
+  color: var(--bp-text-sub);
+}

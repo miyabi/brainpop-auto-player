@@ -33,6 +33,22 @@
     </div>
   </div>
 
+  <div id="sections-panel" class="section hidden">
+    <!-- Shown when no section data yet and user is on top page -->
+    <div id="sections-empty" class="sections-empty hidden">
+      <span class="section-label">Sections</span>
+      <button id="btn-scan" class="btn-scan">Scan Sections</button>
+    </div>
+    <!-- Shown once section data is available -->
+    <div id="sections-header" class="sections-header hidden">
+      <span id="sections-label" class="section-label">Sections</span>
+      <button id="btn-rescan" class="btn-rescan" title="Rescan sections">↺</button>
+    </div>
+    <div id="sections-list" class="sections-list">
+      <!-- populated by popup.js -->
+    </div>
+  </div>
+
   <div class="section controls">
     <button id="btn-playpause" class="btn btn-primary" disabled>Play</button>
     <button id="btn-stop" class="btn btn-danger" disabled>Stop</button>
